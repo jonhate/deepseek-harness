@@ -176,10 +176,12 @@ export function operate(dir, action, { target = official, match } = {}) {
     if (match) {
       requireState(s.meta.source === 'process' && digest(encode(select(match).before)) === s.meta.original,
         'SOURCE_CHANGED')
+      requireState(await checkPort(s.port) === 'REFUSED', 'PORT_STATE_CHANGED')
     }
     if (action === 'verify' || s.candidate) {
       requireState(s.candidate && receiptValid(s, target.scope), 'NO_VERIFIED_PROFILE')
       const check = await measure(s, target)
+      if (match) requireState(await checkPort(s.port) === 'REFUSED', 'PORT_STATE_CHANGED')
       return report(check.reachable ? 'REVERIFIED' : 'VERIFY_FAILED', s, check)
     }
     const diagnosis = await identify(s)

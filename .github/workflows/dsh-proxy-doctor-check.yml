@@ -4,15 +4,14 @@ on:
     branches:
       - tools/dsh-proxy-doctor-v1
     paths:
-      - 'tools/dsh-proxy-doctor/scripts/**'
-      - 'tools/dsh-proxy-doctor/tests/live.mjs'
+      - 'tools/dsh-proxy-doctor/**'
       - '.github/workflows/dsh-proxy-doctor-check.yml'
 permissions:
   contents: read
 jobs:
   windows-transport:
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,5 +21,51 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Verify keyless HTTPS and rollback in a temporary profile
-        run: node tools/dsh-proxy-doctor/tests/live.mjs --allow-direct
+      - name: Assemble portable folder with official Node.js runtime
+        shell: pwsh
+        run: |
+          $dst = Join-Path $env:RUNNER_TEMP 'dsh-proxy-doctor'
+          Copy-Item tools/dsh-proxy-doctor $dst -Recurse
+          $runtime = New-Item -ItemType Directory -Path (Join-Path $dst 'runtime')
+          $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+          $version = & $node -v
+          if ($version -notmatch '^v24\.\d+\.\d+$') { throw 'Unexpected runtime' }
+          $signature = Get-AuthenticodeSignature $node
+          Write-Host "Node $version signature $($signature.Status)"
+          if ($signature.Status -ne 'Valid') { throw 'Node signature check failed' }
+          Copy-Item $node (Join-Path $runtime 'node.exe')
+          $license = Join-Path (Split-Path $node) 'LICENSE'
+          $target = Join-Path $runtime 'LICENSE.txt'
+          if (Test-Path $license) { Copy-Item $license $target }
+          else { Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$version/LICENSE" -OutFile $target }
+          if ((Get-Item $target).Length -lt 10000) { throw 'Missing runtime notices' }
+          Get-ChildItem -Path $dst -File -Recurse | Sort-Object FullName | ForEach-Object {
+            $rel = [System.IO.Path]::GetRelativePath($dst, $_.FullName).Replace('\','/')
+            $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
+            "$sha  $rel"
+          } | Set-Content -Encoding utf8NoBOM (Join-Path $env:RUNNER_TEMP 'SHA256SUMS.txt')
+          Move-Item (Join-Path $env:RUNNER_TEMP 'SHA256SUMS.txt') $dst
+          & (Join-Path $dst 'Start.cmd') --check
+          if ($LASTEXITCODE) { throw 'Runtime check failed' }
+      - name: Verify official endpoint and rollback via the portable entry point
+        shell: pwsh
+        run: |
+          & (Join-Path $env:RUNNER_TEMP 'dsh-proxy-doctor/Start.cmd') --live-check --allow-direct
+          if ($LASTEXITCODE) { throw 'Direct test failed' }
+      - name: Exercise the interactive menu in an isolated user directory
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'dsh-proxy-doctor')
+          & .\runtime\node.exe tests/windows-menu.mjs --allow-direct
+      - name: Test guards and local TLS fixture
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP 'dsh-proxy-doctor')
+          & .\runtime\node.exe --test --test-reporter=tap tests/doctor.test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DSH-Proxy-Doctor-1.0-Windows-x64
+          path: ${{ runner.temp }}/dsh-proxy-doctor/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 6
