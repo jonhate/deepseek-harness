@@ -1,0 +1,26 @@
+name: Standalone proxy doctor acceptance
+on:
+  push:
+    branches:
+      - tools/dsh-proxy-doctor-v1
+    paths:
+      - 'tools/dsh-proxy-doctor/scripts/**'
+      - 'tools/dsh-proxy-doctor/tests/live.mjs'
+      - '.github/workflows/dsh-proxy-doctor-check.yml'
+permissions:
+  contents: read
+jobs:
+  windows-transport:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/dsh-proxy-doctor
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify keyless HTTPS and rollback in a temporary profile
+        run: node tools/dsh-proxy-doctor/tests/live.mjs --allow-direct
